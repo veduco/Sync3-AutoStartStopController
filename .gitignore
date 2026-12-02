@@ -1,0 +1,7 @@
+SyncMyMod/dass_install.log
+SyncMyMod/backups/
+*.bak
+*.orig
+.DS_Store
+Thumbs.db
+System Volume Information/
