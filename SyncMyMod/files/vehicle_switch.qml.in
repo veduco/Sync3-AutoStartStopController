@@ -1,83 +1,19 @@
-        SettingsSwitch {
-            id: autoStartStopEliminator
-            objectName: "VehicleSettings_autoStartStopEliminator"
+        ArrowButton {
+            id: autoStartStopMenuBtn
+            objectName: "VehicleSettings_autoStartStop"
 
             // Configured by autoinstall.sh at install time
-            readonly property bool reenableOnToggleOff: false
             readonly property bool allowWhileDriving: true
-            readonly property int pulseHoldMs: 200
-            readonly property bool debugLogging: false
 
-            property bool eliminatorOn: false
-            property bool pulseInFlight: false
-            readonly property string _url: "file:///fs/rwdata/dass/switch.json"
-
-            function _dbg(msg) {
-                if (debugLogging) console.log("[DASSMod-UI] " + msg);
-            }
-
-            function _read() {
-                var x = new XMLHttpRequest();
-                x.onreadystatechange = function() {
-                    if (x.readyState !== XMLHttpRequest.DONE) return;
-                    autoStartStopEliminator.eliminatorOn = /"enabled"\s*:\s*true/.test(x.responseText || "");
-                };
-                try { x.open("GET", _url); x.send(); } catch (e) {}
-            }
-
-            function _write(val) {
-                try {
-                    var x = new XMLHttpRequest();
-                    x.open("PUT", _url);
-                    x.send(JSON.stringify({ enabled: val }) + "          ");
-                } catch (e) {}
-            }
-
-            function _pulseImmediate() {
-                if (pulseInFlight) return;
-                pulseInFlight = true;
-                _dbg("Immediate UI pulse: AutoStartStopButton_Pressed");
-                AL2HMIBridge.driverAssistSource.autoStartStopButtonPressed(
-                    AL2HMIBridge.DriverAssistSource.AutoStartStopButton_Pressed
-                );
-                uiPulseReleaseTimer.restart();
-            }
-
-            Timer {
-                id: uiPulseReleaseTimer
-                interval: autoStartStopEliminator.pulseHoldMs
-                repeat: false
-                onTriggered: {
-                    AL2HMIBridge.driverAssistSource.autoStartStopButtonPressed(
-                        AL2HMIBridge.DriverAssistSource.AutoStartStopButton_NotPressed
-                    );
-                    autoStartStopEliminator.pulseInFlight = false;
-                    autoStartStopEliminator._dbg("Immediate UI pulse: AutoStartStopButton_NotPressed");
-                }
-            }
-
-            Component.onCompleted: _read()
-            onVisibleChanged: if (visible) _read()
-
-            text: qsTr("Auto Stop/Start Eliminator")
-            toggled: eliminatorOn
+            visible: !dassSubpageState.active
+            text: qsTr("Auto Start/Stop")
             enabled: allowWhileDriving || !drivingRestrictionsActive
-            forceButtonTextStyle: !enabled
-            lineClickable: enabled
-            onToggleButtonClicked: {
-                eliminatorOn = !eliminatorOn;
-                _write(eliminatorOn);
-                var isRun = (AL2HMIBridge.globalSource.vehicleIgnitionStatus === AL2HMIBridge.GlobalSource.VehicleIgnitionStatus_Run);
-                var isSelected = (AL2HMIBridge.driverAssistSource.autoStartStopStatus === AL2HMIBridge.DriverAssistSource.AutoStartStopStatus_Selected);
-                var isDeselected = (AL2HMIBridge.driverAssistSource.autoStartStopStatus === AL2HMIBridge.DriverAssistSource.AutoStartStopStatus_Deselected);
-                if (eliminatorOn && isRun && isSelected) {
-                    _pulseImmediate();
-                } else if (!eliminatorOn && reenableOnToggleOff && isRun && isDeselected) {
-                    _pulseImmediate();
-                }
+            driverRestrictedButton: !allowWhileDriving && drivingRestrictionsActive
+            onClicked: {
+                dassSubpageState.openSubpage();
             }
             infoButtonVisible: true
-            moreInfoText: qsTr("Automatically disables Auto Stop/Start after engine start.")
-            moreInfoTitle: qsTr("Auto Stop/Start Eliminator")
-            moreInfoPopupSize: HmiGui.Regular
+            moreInfoTitle: qsTr("Auto Start/Stop")
+            moreInfoText: qsTr("Select how Auto Start/Stop behaves across ignition cycles:\n\n- Enabled after startup: Factory default behavior.\n- Disabled after startup: Automatically turns off after each startup; manual button control remains active.\n- Persistently disabled: Automatically turns off and stays off across drive mode changes.\n- Remember last state: Restores your last manual on/off selection after each startup.")
+            moreInfoPopupSize: HmiGui.Big
         },

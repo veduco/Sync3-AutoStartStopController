@@ -2,7 +2,16 @@
 # Adapted from Trist0ne/front-tire-guides.
 
 hmi_block_has() {
-    grep -q "^[ 	]*// mod-begin $2" "$1" 2>/dev/null
+    awk -v name="$2" '
+        {
+            t = $0; sub(/\r$/, "", t)
+            if (t ~ /^[ \t]*\/\/ mod-begin /) {
+                n = t; sub(/^[ \t]*\/\/ mod-begin /, "", n)
+                if (name == "*" || n == name) { found = 1; exit 0 }
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$1" 2>/dev/null
 }
 
 hmi_block_strip() {
@@ -13,7 +22,13 @@ hmi_block_strip() {
                 n = t; sub(/^[ \t]*\/\/ mod-begin /, "", n)
                 if (name == "*" || n == name) { skip = 1; next }
             }
-            if (skip) { if (t ~ /^[ \t]*\/\/ mod-end /) skip = 0; next }
+            if (skip) {
+                if (t ~ /^[ \t]*\/\/ mod-end /) {
+                    e = t; sub(/^[ \t]*\/\/ mod-end /, "", e)
+                    if (name == "*" || e == name) skip = 0
+                }
+                next
+            }
             print
         }' "$1"
 }

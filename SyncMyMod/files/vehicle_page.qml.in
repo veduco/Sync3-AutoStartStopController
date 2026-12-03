@@ -1,0 +1,66 @@
+    Item {
+        id: dassSubpageState
+        visible: false
+        property bool active: false
+        property string savedTitle: ""
+
+        function _setMainListVisible(vis) {
+            if (root.flickable && root.flickable.parent) {
+                root.flickable.parent.visible = vis;
+            } else if (root.flickable) {
+                root.flickable.visible = vis;
+            }
+        }
+
+        function openSubpage() {
+            if (active) return;
+            savedTitle = root.viewTitle;
+            active = true;
+            _setMainListVisible(false);
+            root.viewTitle = qsTr("Auto Start/Stop");
+        }
+
+        function closeSubpage() {
+            if (!active) return;
+            active = false;
+            _setMainListVisible(true);
+            root.viewTitle = savedTitle !== "" ? savedTitle : qsTr("Vehicle");
+        }
+    }
+
+    function back() {
+        if (dassSubpageState.active) {
+            dassSubpageState.closeSubpage();
+            return;
+        }
+        if (ViewController.driverRestrictionsGeneralAppsActive) {
+            backToValidView();
+        } else if (!ViewController.driverRestrictionsGeneralAppsActive) {
+            _hmiSettings.controller.back();
+        }
+    }
+
+    Connections {
+        target: root
+        onShownChanged: {
+            if (!root.shown && dassSubpageState.active) {
+                dassSubpageState.closeSubpage();
+            }
+        }
+    }
+
+    staticContent: [
+        Loader {
+            id: dassMenuPageLoader
+            anchors.fill: parent
+            active: true
+            visible: dassSubpageState.active
+            source: "file:///fs/mp/fordhmi/qml/dass/DASSMenuPage.qml"
+            onLoaded: {
+                if (item) {
+                    item.pageActive = Qt.binding(function() { return dassSubpageState.active && root.shown; });
+                    item.drivingRestricted = Qt.binding(function() { return root.drivingRestrictionsActive; });
+                }
+            }
+        }
+    ]

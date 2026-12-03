@@ -1,6 +1,6 @@
 #!/bin/sh
 ################################################################################
-# Mod Name : Auto Stop/Start Eliminator (+10inchP)
+# Mod Name : Sync 3 Auto Start/Stop Control (+10inchP)
 # Target   : Ford Sync 3.4 (10.1" Portrait) with FMods Tools
 ################################################################################
 
@@ -14,13 +14,8 @@
 #   "force_restore" = Overwrite QML files from verified backups + zero-trace cleanup
 ACTION_MODE="install"
 
-# REENABLE_ON_TOGGLE_OFF:
-#   0 = Leave current engine cycle untouched when switched OFF in Settings (default)
-#   1 = Immediately pulse button once to re-enable Auto Stop/Start when switched OFF
-REENABLE_ON_TOGGLE_OFF=0
-
 # ALLOW_WHILE_DRIVING:
-#   1 = Allow toggling in Settings -> Vehicle while driving (default)
+#   1 = Allow opening and changing Auto Start/Stop settings while driving (default)
 #   0 = Enforce standard North America driving restrictions
 ALLOW_WHILE_DRIVING=1
 
@@ -37,8 +32,8 @@ DEBUG_LOGGING=0
 PATH=/fs/rwdata/dev:/fs/mp/usr/bin:/fs/mp/bin:/usr/bin:/bin:/sbin:/usr/sbin:$PATH
 export PATH
 
-FANCYNAME="Auto Stop/Start Eliminator"
-VERSION="1.0"
+FANCYNAME="Auto Start/Stop Control"
+VERSION="1.1"
 MODS_TOOLS="MODS_TOOLS"
 
 DISPLAY=/fs/tmpfs/status
@@ -56,22 +51,26 @@ SESSION_LOG="/tmp/dass_session.$$.log"
 
 BLOCK_HELPER="${FILES_DIR}/hmi_block.sh"
 SRC_CONTROLLER="${FILES_DIR}/DASSController.qml"
+SRC_MENUPAGE="${FILES_DIR}/DASSMenuPage.qml"
 SRC_ROOT_SNIP="${FILES_DIR}/root_loader.qml.in"
-SRC_VEH_IMPORT="${FILES_DIR}/vehicle_import.qml.in"
 SRC_VEH_SWITCH="${FILES_DIR}/vehicle_switch.qml.in"
+SRC_VEH_PAGE="${FILES_DIR}/vehicle_page.qml.in"
 
 TARGET_ROOT_QML="${MP_ROOT}/fordhmi/qml/+10inchP/Root.qml"
 TARGET_VEH_QML="${MP_ROOT}/fordhmi/qml/hmisettings/vehicle/+10inchP/VehicleSettings.qml"
 DASS_QML_DIR="${MP_ROOT}/fordhmi/qml/dass"
 TARGET_CONTROLLER="${DASS_QML_DIR}/DASSController.qml"
+TARGET_MENUPAGE="${DASS_QML_DIR}/DASSMenuPage.qml"
 DASS_SETTINGS_DIR="/fs/rwdata/dass"
+DASS_SWITCH_JSON="${DASS_SETTINGS_DIR}/switch.json"
 
-# Legacy paths from earlier architecture (cleaned on uninstall/force_restore)
+# Legacy paths from earlier versions (cleaned on uninstall/force_restore)
 LEGACY_PLUS_CTRL="${MP_ROOT}/fordhmi/qml/+10inchP/DASSController.qml"
 LEGACY_IMPORT_DIR="${MP_ROOT}/fordhmi/imports/DASSMod"
 
 BLOCK_NAME="dass-eliminator"
-BLOCK_IMPORT_NAME="dass-eliminator-import"
+BLOCK_PAGE_NAME="dass-eliminator-page"
+BLOCK_IMPORT_LEGACY="dass-eliminator-import"
 
 FS_IS_RW=0
 
@@ -266,7 +265,7 @@ done
 case "$ACTION_MODE" in
     install|upgrade)
         progress 15
-        for src in "$SRC_CONTROLLER" "$SRC_ROOT_SNIP" "$SRC_VEH_IMPORT" "$SRC_VEH_SWITCH"; do
+        for src in "$SRC_CONTROLLER" "$SRC_MENUPAGE" "$SRC_ROOT_SNIP" "$SRC_VEH_SWITCH" "$SRC_VEH_PAGE"; do
             [ -f "$src" ] && [ -r "$src" ] && [ -s "$src" ] \
                 || abort_install "Missing USB file: ${src}"
         done
@@ -320,14 +319,13 @@ case "$ACTION_MODE" in
         [ "$SETTLE_DELAY_MS" -ge 100 ] || abort_install "SETTLE_DELAY_MS must be >= 100ms."
         [ "$VERIFY_RETRY_MS" -ge 250 ] || abort_install "VERIFY_RETRY_MS must be >= 250ms."
 
-        BoolReenable="false"
-        [ "$REENABLE_ON_TOGGLE_OFF" = "1" ] && BoolReenable="true"
         BoolDriving="true"
         [ "$ALLOW_WHILE_DRIVING" = "0" ] && BoolDriving="false"
         BoolDebug="false"
         [ "$DEBUG_LOGGING" = "1" ] && BoolDebug="true"
 
         STAGE_CTRL="/tmp/DASSController.$$.qml"
+        STAGE_MENU="/tmp/DASSMenuPage.$$.qml"
         STAGE_SWITCH="/tmp/vehicle_switch.$$.qml.in"
 
         sed -e "s/readonly property int settleDelayMs: .*/readonly property int settleDelayMs: ${SETTLE_DELAY_MS}/" \
@@ -337,18 +335,23 @@ case "$ACTION_MODE" in
             -e "s/readonly property bool debugLogging: .*/readonly property bool debugLogging: ${BoolDebug}/" \
             "$SRC_CONTROLLER" > "$STAGE_CTRL" || abort_install "Failed staging DASSController.qml."
 
-        sed -e "s/readonly property bool reenableOnToggleOff: .*/readonly property bool reenableOnToggleOff: ${BoolReenable}/" \
-            -e "s/readonly property bool allowWhileDriving: .*/readonly property bool allowWhileDriving: ${BoolDriving}/" \
+        sed -e "s/readonly property bool allowWhileDriving: .*/readonly property bool allowWhileDriving: ${BoolDriving}/" \
             -e "s/readonly property int pulseHoldMs: .*/readonly property int pulseHoldMs: ${PULSE_HOLD_MS}/" \
             -e "s/readonly property bool debugLogging: .*/readonly property bool debugLogging: ${BoolDebug}/" \
-            "$SRC_VEH_SWITCH" > "$STAGE_SWITCH" || {
+            "$SRC_MENUPAGE" > "$STAGE_MENU" || {
                 rm -f "$STAGE_CTRL"
+                abort_install "Failed staging DASSMenuPage.qml."
+            }
+
+        sed -e "s/readonly property bool allowWhileDriving: .*/readonly property bool allowWhileDriving: ${BoolDriving}/" \
+            "$SRC_VEH_SWITCH" > "$STAGE_SWITCH" || {
+                rm -f "$STAGE_CTRL" "$STAGE_MENU"
                 abort_install "Failed staging vehicle_switch.qml.in."
             }
 
-        [ -s "$STAGE_CTRL" ] && [ -s "$STAGE_SWITCH" ] || {
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
-            abort_install "Staged QML snippet is empty."
+        [ -s "$STAGE_CTRL" ] && [ -s "$STAGE_MENU" ] && [ -s "$STAGE_SWITCH" ] || {
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
+            abort_install "Staged QML file is empty."
         }
 
         progress 25
@@ -362,46 +365,42 @@ case "$ACTION_MODE" in
            ! cp "$TARGET_VEH_QML" "$DRY_VEH" ||
            ! cp "$TARGET_ROOT_QML" "$BASE_ROOT" ||
            ! cp "$TARGET_VEH_QML" "$BASE_VEH"; then
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH" "$DRY_ROOT" "$DRY_VEH" "$BASE_ROOT" "$BASE_VEH"
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH" "$DRY_ROOT" "$DRY_VEH" "$BASE_ROOT" "$BASE_VEH"
             abort_install "Failed copying QML files for /tmp dry-run."
         fi
 
         DRY_OK=1
         hmi_block_out "$BASE_ROOT" "$BLOCK_NAME" || DRY_OK=0
         hmi_block_out "$BASE_VEH" "$BLOCK_NAME" || DRY_OK=0
-        hmi_block_out "$BASE_VEH" "$BLOCK_IMPORT_NAME" || DRY_OK=0
-
-        NEED_VEH_IMPORT=0
-        grep -q "^import AL2HMIBridge " "$BASE_VEH" || NEED_VEH_IMPORT=1
+        hmi_block_out "$BASE_VEH" "$BLOCK_PAGE_NAME" || DRY_OK=0
+        hmi_block_out "$BASE_VEH" "$BLOCK_IMPORT_LEGACY" || DRY_OK=0
 
         if [ "$DRY_OK" -eq 1 ]; then
+            hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_LEGACY" || DRY_OK=0
             hmi_block_in "$DRY_ROOT" "$SRC_ROOT_SNIP" "$BLOCK_NAME" || DRY_OK=0
-            if [ "$NEED_VEH_IMPORT" -eq 1 ]; then
-                hmi_block_in "$DRY_VEH" "$SRC_VEH_IMPORT" "$BLOCK_IMPORT_NAME" "imports" || DRY_OK=0
-            else
-                hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_NAME" || DRY_OK=0
-            fi
             hmi_block_in "$DRY_VEH" "$STAGE_SWITCH" "$BLOCK_NAME" "after:scrollableAreaContent: [" || DRY_OK=0
+            hmi_block_in "$DRY_VEH" "$SRC_VEH_PAGE" "$BLOCK_PAGE_NAME" || DRY_OK=0
         fi
 
         # Verify surgical strip returns exact byte-for-byte un-modded baseline
         if [ "$DRY_OK" -eq 1 ]; then
             hmi_block_out "$DRY_ROOT" "$BLOCK_NAME" || DRY_OK=0
             hmi_block_out "$DRY_VEH" "$BLOCK_NAME" || DRY_OK=0
-            hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_NAME" || DRY_OK=0
+            hmi_block_out "$DRY_VEH" "$BLOCK_PAGE_NAME" || DRY_OK=0
+            hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_LEGACY" || DRY_OK=0
             cmp -s "$BASE_ROOT" "$DRY_ROOT" || DRY_OK=0
             cmp -s "$BASE_VEH" "$DRY_VEH" || DRY_OK=0
         fi
         rm -f "$DRY_ROOT" "$DRY_VEH" "$BASE_ROOT" "$BASE_VEH"
 
         if [ "$DRY_OK" -ne 1 ]; then
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
             abort_install "Dry-run QML injection/roundtrip check failed."
         fi
 
         progress 45
         mkdir -p "$BACKUP_DIR" "$USB_BACKUP_DIR" || {
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
             abort_install "Could not create backup directories."
         }
         cat "$SESSION_LOG" >> "$INTERNAL_LOG" 2>/dev/null
@@ -413,13 +412,13 @@ case "$ACTION_MODE" in
                ! cmp -s "$TARGET_ROOT_QML" "${BACKUP_DIR}/Root.qml.bak" ||
                ! cmp -s "$TARGET_VEH_QML" "${BACKUP_DIR}/VehicleSettings.qml.bak"; then
                 rm -rf "$BACKUP_DIR"
-                rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+                rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
                 abort_install "Failed creating/verifying internal backups."
             fi
 
             if ! (cd "$BACKUP_DIR" && cksum Root.qml.bak VehicleSettings.qml.bak > "$MANIFEST_FILE") || [ ! -s "$MANIFEST_FILE" ]; then
                 rm -rf "$BACKUP_DIR"
-                rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+                rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
                 abort_install "Failed generating backup checksum manifest."
             fi
         else
@@ -435,7 +434,7 @@ case "$ACTION_MODE" in
            ! cmp -s "${BACKUP_DIR}/VehicleSettings.qml.bak" "${USB_BACKUP_DIR}/VehicleSettings.qml.bak" ||
            ! cmp -s "$MANIFEST_FILE" "${USB_BACKUP_DIR}/checksums.cksum"; then
             [ "$IS_UPGRADE" -eq 0 ] && rm -rf "$BACKUP_DIR"
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
             abort_install "Mandatory USB backup verification failed! Check USB free space."
         fi
         log_msg "Verified internal and USB stock backups (Root.qml.bak, VehicleSettings.qml.bak, checksums.cksum)."
@@ -449,47 +448,49 @@ case "$ACTION_MODE" in
         POST_RW_CKSUM="$(cksum "$TARGET_ROOT_QML" "$TARGET_VEH_QML")"
         if [ "$PRE_RW_CKSUM" != "$POST_RW_CKSUM" ]; then
             [ "$IS_UPGRADE" -eq 0 ] && rm -rf "$BACKUP_DIR"
-            rm -f "$STAGE_CTRL" "$STAGE_SWITCH"
+            rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH"
             abort_install "Overlay image shadow mismatch detected on /fs/mp."
         fi
 
         PRE_UPG_ROOT="/tmp/dass_pre_Root.$$.qml"
         PRE_UPG_VEH="/tmp/dass_pre_Veh.$$.qml"
         PRE_UPG_CTRL="/tmp/dass_pre_Ctrl.$$.qml"
+        PRE_UPG_MENU="/tmp/dass_pre_Menu.$$.qml"
         if [ "$IS_UPGRADE" -eq 1 ]; then
             if ! cp -p "$TARGET_ROOT_QML" "$PRE_UPG_ROOT" || ! cp -p "$TARGET_VEH_QML" "$PRE_UPG_VEH"; then
-                rm -f "$STAGE_CTRL" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH"
+                rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH"
                 abort_install "Failed snapshotting live QML files before update."
             fi
             [ -f "$TARGET_CONTROLLER" ] && cp -p "$TARGET_CONTROLLER" "$PRE_UPG_CTRL" 2>/dev/null
+            [ -f "$TARGET_MENUPAGE" ] && cp -p "$TARGET_MENUPAGE" "$PRE_UPG_MENU" 2>/dev/null
         fi
 
         progress 80
         if [ "$IS_UPGRADE" -eq 1 ]; then
-            output "Updating DASS controller & QML blocks in-place..." 1
+            output "Updating Auto Start/Stop files & QML blocks..." 1
         else
-            output "Installing DASS controller & applying QML blocks..." 1
+            output "Installing Auto Start/Stop files & QML blocks..." 1
         fi
 
         APPLY_OK=1
         if ! mkdir -p "$DASS_QML_DIR" "$DASS_SETTINGS_DIR" ||
            ! cp "$STAGE_CTRL" "$TARGET_CONTROLLER" ||
-           ! chmod 644 "$TARGET_CONTROLLER"; then
+           ! cp "$STAGE_MENU" "$TARGET_MENUPAGE" ||
+           ! chmod 644 "$TARGET_CONTROLLER" "$TARGET_MENUPAGE"; then
             APPLY_OK=0
         fi
 
         if [ "$APPLY_OK" -eq 1 ]; then
+            hmi_block_out "$TARGET_VEH_QML" "$BLOCK_IMPORT_LEGACY" || APPLY_OK=0
+        fi
+        if [ "$APPLY_OK" -eq 1 ]; then
             hmi_block_in "$TARGET_ROOT_QML" "$SRC_ROOT_SNIP" "$BLOCK_NAME" || APPLY_OK=0
         fi
         if [ "$APPLY_OK" -eq 1 ]; then
-            if [ "$NEED_VEH_IMPORT" -eq 1 ]; then
-                hmi_block_in "$TARGET_VEH_QML" "$SRC_VEH_IMPORT" "$BLOCK_IMPORT_NAME" "imports" || APPLY_OK=0
-            else
-                hmi_block_out "$TARGET_VEH_QML" "$BLOCK_IMPORT_NAME" || APPLY_OK=0
-            fi
+            hmi_block_in "$TARGET_VEH_QML" "$STAGE_SWITCH" "$BLOCK_NAME" "after:scrollableAreaContent: [" || APPLY_OK=0
         fi
         if [ "$APPLY_OK" -eq 1 ]; then
-            hmi_block_in "$TARGET_VEH_QML" "$STAGE_SWITCH" "$BLOCK_NAME" "after:scrollableAreaContent: [" || APPLY_OK=0
+            hmi_block_in "$TARGET_VEH_QML" "$SRC_VEH_PAGE" "$BLOCK_PAGE_NAME" || APPLY_OK=0
         fi
 
         if [ "$APPLY_OK" -ne 1 ] || [ ! -s "$TARGET_ROOT_QML" ] || [ ! -s "$TARGET_VEH_QML" ]; then
@@ -498,26 +499,48 @@ case "$ACTION_MODE" in
                 [ -f "$PRE_UPG_ROOT" ] && cp -p "$PRE_UPG_ROOT" "$TARGET_ROOT_QML" 2>/dev/null
                 [ -f "$PRE_UPG_VEH" ] && cp -p "$PRE_UPG_VEH" "$TARGET_VEH_QML" 2>/dev/null
                 [ -f "$PRE_UPG_CTRL" ] && cp -p "$PRE_UPG_CTRL" "$TARGET_CONTROLLER" 2>/dev/null
-                rm -f "$STAGE_CTRL" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH" "$PRE_UPG_CTRL" 2>/dev/null
+                [ -f "$PRE_UPG_MENU" ] && cp -p "$PRE_UPG_MENU" "$TARGET_MENUPAGE" 2>/dev/null
+                rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH" "$PRE_UPG_CTRL" "$PRE_UPG_MENU" 2>/dev/null
                 abort_install "Update failed; restored previous working installation."
             else
                 log_msg "Install failed mid-flight; restoring verified stock backups..."
                 cp -p "${BACKUP_DIR}/Root.qml.bak" "$TARGET_ROOT_QML" 2>/dev/null
                 cp -p "${BACKUP_DIR}/VehicleSettings.qml.bak" "$TARGET_VEH_QML" 2>/dev/null
                 rm -rf "$DASS_QML_DIR" "$DASS_SETTINGS_DIR" "$BACKUP_DIR" 2>/dev/null
-                rm -f "$STAGE_CTRL" "$STAGE_SWITCH" 2>/dev/null
+                rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH" 2>/dev/null
                 abort_install "QML block apply failed; restored originals."
             fi
         fi
 
-        rm -f "$STAGE_CTRL" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH" "$PRE_UPG_CTRL" 2>/dev/null
-        echo "DASS_ELIMINATOR_${VERSION}" > "${MOD_STATE_DIR}/installed.txt"
+        # Migrate v1.0 switch.json {"enabled": true/false} -> v1.1 {"mode": 2/0, "lastEnabled": true}
+        # Fresh installs initialize to factory behavior: {"mode": 0, "lastEnabled": true}
+        if [ -f "$DASS_SWITCH_JSON" ]; then
+            if ! grep -q '"mode"' "$DASS_SWITCH_JSON" 2>/dev/null; then
+                if grep -q '"enabled"[ 	]*:[ 	]*true' "$DASS_SWITCH_JSON" 2>/dev/null; then
+                    printf '{"mode":2,"lastEnabled":true}                    \n' > "$DASS_SWITCH_JSON"
+                    log_msg "Migrated v1.0 switch.json (enabled=true) -> mode 2 (Persistently disabled)."
+                else
+                    printf '{"mode":0,"lastEnabled":true}                    \n' > "$DASS_SWITCH_JSON"
+                    log_msg "Migrated v1.0 switch.json (enabled=false) -> mode 0 (Enabled after startup)."
+                fi
+            fi
+        else
+            printf '{"mode":0,"lastEnabled":true}                    \n' > "$DASS_SWITCH_JSON"
+            log_msg "Initialized default switch.json -> mode 0 (Enabled after startup)."
+        fi
+        chmod 666 "$DASS_SWITCH_JSON" 2>/dev/null
+
+        rm -f "$STAGE_CTRL" "$STAGE_MENU" "$STAGE_SWITCH" "$PRE_UPG_ROOT" "$PRE_UPG_VEH" "$PRE_UPG_CTRL" "$PRE_UPG_MENU" 2>/dev/null
+        echo "DASS_CONTROL_${VERSION}" > "${MOD_STATE_DIR}/installed.txt"
 
         progress 92
         output "Setting RO permissions & checking overlay visibility..." 1
         safe_remount_ro
 
-        if [ ! -f "$TARGET_CONTROLLER" ] || ! hmi_block_has "$TARGET_ROOT_QML" "$BLOCK_NAME" || ! hmi_block_has "$TARGET_VEH_QML" "$BLOCK_NAME"; then
+        if [ ! -f "$TARGET_CONTROLLER" ] || [ ! -f "$TARGET_MENUPAGE" ] ||
+           ! hmi_block_has "$TARGET_ROOT_QML" "$BLOCK_NAME" ||
+           ! hmi_block_has "$TARGET_VEH_QML" "$BLOCK_NAME" ||
+           ! hmi_block_has "$TARGET_VEH_QML" "$BLOCK_PAGE_NAME"; then
             if [ "$IS_UPGRADE" -eq 0 ]; then
                 safe_remount_rw
                 cp -p "${BACKUP_DIR}/Root.qml.bak" "$TARGET_ROOT_QML" 2>/dev/null
@@ -549,7 +572,8 @@ case "$ACTION_MODE" in
 
         if ! hmi_block_out "$DRY_ROOT" "$BLOCK_NAME" ||
            ! hmi_block_out "$DRY_VEH" "$BLOCK_NAME" ||
-           ! hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_NAME"; then
+           ! hmi_block_out "$DRY_VEH" "$BLOCK_PAGE_NAME" ||
+           ! hmi_block_out "$DRY_VEH" "$BLOCK_IMPORT_LEGACY"; then
             rm -f "$DRY_ROOT" "$DRY_VEH"
             abort_install "Surgical dry-run failed. Use ACTION_MODE=force_restore instead."
         fi
@@ -560,10 +584,11 @@ case "$ACTION_MODE" in
         safe_remount_rw
 
         progress 75
-        output "Removing DASS blocks and purging all mod files..." 1
+        output "Removing Auto Start/Stop blocks and purging all mod files..." 1
         hmi_block_out "$TARGET_ROOT_QML" "$BLOCK_NAME" &&
         hmi_block_out "$TARGET_VEH_QML" "$BLOCK_NAME" &&
-        hmi_block_out "$TARGET_VEH_QML" "$BLOCK_IMPORT_NAME" \
+        hmi_block_out "$TARGET_VEH_QML" "$BLOCK_PAGE_NAME" &&
+        hmi_block_out "$TARGET_VEH_QML" "$BLOCK_IMPORT_LEGACY" \
             || abort_install "Surgical block removal failed. Run ACTION_MODE=force_restore."
 
         purge_all_mod_traces
