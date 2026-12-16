@@ -1,5 +1,6 @@
 import QtQuick 2.0
 import AL2HMIBridge 1.0 as AL2HMIBridge
+import "dass_lock.js" as DASSLock
 
 Item {
     id: controller
@@ -13,6 +14,9 @@ Item {
     readonly property bool debugLogging: false
 
     readonly property string _url: "file:///fs/rwdata/dass/switch.json"
+
+    // Singleton failsafe preventing duplicate actuation if loaded more than once
+    property bool isPrimary: false
 
     // Modes:
     //   0 = Enabled after startup (factory default)
@@ -49,17 +53,11 @@ Item {
 
     function parseConfig(txt) {
         var m = /"mode"\s*:\s*([0-3])/.exec(txt || "");
-        if (m) {
-            mode = Number(m[1]);
-        } else if (/"enabled"\s*:\s*true/.test(txt || "")) {
-            mode = 2; // Legacy v1.0 fallback
-        } else {
-            mode = 0; // Fresh install default -> Enabled after startup
-        }
+        mode = m ? Number(m[1]) : 0;
 
         if (/"lastEnabled"\s*:\s*false/.test(txt || "")) {
             lastEnabled = false;
-        } else if (/"lastEnabled"\s*:\s*true/.test(txt || "")) {
+        } else {
             lastEnabled = true;
         }
     }
@@ -67,6 +65,7 @@ Item {
     function saveRememberedState(enabledVal) {
         lastEnabled = enabledVal;
         try {
+            // 20 trailing spaces overwrite leftover tail bytes if QNX local-file PUT writes without O_TRUNC
             var payload = JSON.stringify({
                 mode: controller.mode,
                 lastEnabled: enabledVal
@@ -79,11 +78,12 @@ Item {
     }
 
     function readStateAndEvaluate(fromStatusChange) {
+        if (!isPrimary) return;
         var mySeq = ++readSeq;
         var x = new XMLHttpRequest();
         x.onreadystatechange = function() {
             if (x.readyState !== XMLHttpRequest.DONE) return;
-            if (mySeq !== controller.readSeq) return;
+            if (!controller.isPrimary || mySeq !== controller.readSeq) return;
             controller.parseConfig(x.responseText || "");
             controller.stateLoaded = true;
             controller.dbg("Config: mode=" + controller.mode + " lastEnabled=" + controller.lastEnabled +
@@ -103,14 +103,13 @@ Item {
     }
 
     function shouldDisableNow() {
-        if (!stateLoaded || !isIgnitionRun()) return false;
+        if (!isPrimary || !stateLoaded || !isIgnitionRun()) return false;
         if (mode === 0) return false;
         if (mode === 2) return true;
         if (mode === 1) return !startupHandledForCycle;
         if (mode === 3) {
             if (startupHandledForCycle) return false;
             if (lastEnabled) {
-                // Desired startup state is ON (already Selected by factory default)
                 startupHandledForCycle = true;
                 startupPhaseActive = false;
                 return false;
@@ -121,7 +120,7 @@ Item {
     }
 
     function evaluateAction() {
-        if (!isIgnitionRun()) {
+        if (!isPrimary || !isIgnitionRun()) {
             bootSettleTimer.stop();
             verifyTimer.stop();
             startupPhaseActive = false;
@@ -142,9 +141,8 @@ Item {
     }
 
     function handlePostReadStatusChange() {
-        if (!isIgnitionRun()) return;
+        if (!isPrimary || !isIgnitionRun()) return;
 
-        // If A.S.S. turned OFF while we were waiting/retrying, finalize cycle cleanly
         if (!isAssSelected()) {
             retryCount = 0;
             bootSettleTimer.stop();
@@ -155,8 +153,6 @@ Item {
             }
         }
 
-        // In Mode 3 (Remember last state), record explicit user button toggles AFTER startup settle finishes.
-        // Ignore IndirectDeselect (Sport mode, defrost, BMS inhibit) so temporary vehicle inhibits never overwrite preference.
         if (mode === 3 && startupHandledForCycle && !startupPhaseActive && !pulseInFlight && !bootSettleTimer.running && !verifyTimer.running) {
             if (isAssSelected() && !lastEnabled) {
                 saveRememberedState(true);
@@ -170,7 +166,7 @@ Item {
     }
 
     function triggerButtonPulse() {
-        if (pulseInFlight) return;
+        if (!isPrimary || pulseInFlight) return;
         pulseInFlight = true;
         dbg("Sending AutoStartStopButton_Pressed (hold=" + pulseHoldMs + "ms)");
         AL2HMIBridge.driverAssistSource.autoStartStopButtonPressed(
@@ -184,9 +180,10 @@ Item {
         interval: controller.settleDelayMs
         repeat: false
         onTriggered: {
+            if (!controller.isPrimary) return;
             var x = new XMLHttpRequest();
             x.onreadystatechange = function() {
-                if (x.readyState !== XMLHttpRequest.DONE) return;
+                if (x.readyState !== XMLHttpRequest.DONE || !controller.isPrimary) return;
                 controller.parseConfig(x.responseText || "");
                 if (!controller.isIgnitionRun()) {
                     controller.startupPhaseActive = false;
@@ -222,7 +219,7 @@ Item {
         interval: controller.verifyRetryMs
         repeat: false
         onTriggered: {
-            if (!controller.isIgnitionRun()) {
+            if (!controller.isPrimary || !controller.isIgnitionRun()) {
                 controller.retryCount = 0;
                 controller.startupPhaseActive = false;
                 return;
@@ -247,14 +244,12 @@ Item {
         }
     }
 
-    // Safety unlock for Mode 3: if ignition entered Run and BCM never needed a pulse (e.g. lastEnabled == true),
-    // ensure manual toggles are tracked right after settleDelayMs.
     Timer {
         id: rememberReadyTimer
         interval: controller.settleDelayMs + 250
         repeat: false
         onTriggered: {
-            if (controller.isIgnitionRun() && controller.mode === 3 && controller.lastEnabled) {
+            if (controller.isPrimary && controller.isIgnitionRun() && controller.mode === 3 && controller.lastEnabled) {
                 controller.startupHandledForCycle = true;
                 controller.startupPhaseActive = false;
             }
@@ -262,7 +257,7 @@ Item {
     }
 
     Connections {
-        target: AL2HMIBridge.driverAssistSource
+        target: controller.isPrimary ? AL2HMIBridge.driverAssistSource : null
         onAutoStartStopStatusChanged: {
             controller.dbg("autoStartStopStatus changed: " + AL2HMIBridge.driverAssistSource.autoStartStopStatus);
             controller.readStateAndEvaluate(true);
@@ -270,7 +265,7 @@ Item {
     }
 
     Connections {
-        target: AL2HMIBridge.globalSource
+        target: controller.isPrimary ? AL2HMIBridge.globalSource : null
         onVehicleIgnitionStatusChanged: {
             var runNow = controller.isIgnitionRun();
             controller.dbg("vehicleIgnitionStatus changed: Run=" + runNow);
@@ -292,11 +287,20 @@ Item {
     }
 
     Component.onCompleted: {
+        isPrimary = DASSLock.claim(controller);
+        if (!isPrimary) {
+            dbg("Secondary DASSController instance ignored (singleton lock already held)");
+            return;
+        }
         if (isIgnitionRun()) {
             startupHandledForCycle = false;
             startupPhaseActive = true;
             rememberReadyTimer.restart();
         }
         readStateAndEvaluate(false);
+    }
+
+    Component.onDestruction: {
+        DASSLock.release(controller);
     }
 }

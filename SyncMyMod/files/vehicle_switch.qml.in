@@ -1,16 +1,15 @@
         ArrowButton {
             id: autoStartStopMenuBtn
             objectName: "VehicleSettings_autoStartStop"
-
-            // Configured by autoinstall.sh at install time
             readonly property bool allowWhileDriving: true
-
-            visible: !dassSubpageState.active
+            visible: !(dassMenuPageLoader.item && dassMenuPageLoader.item.pageActive)
             text: qsTr("Auto Start/Stop")
             enabled: allowWhileDriving || !drivingRestrictionsActive
             driverRestrictedButton: !allowWhileDriving && drivingRestrictionsActive
             onClicked: {
-                dassSubpageState.openSubpage();
+                if (dassMenuPageLoader.item) {
+                    dassMenuPageLoader.item.openSubpage();
+                }
             }
             infoButtonVisible: true
             moreInfoTitle: qsTr("Auto Start/Stop")

@@ -1,4 +1,4 @@
-import QtQuick 2.6
+import QtQuick 2.0
 import HmiGui 1.0
 import HmiGuiFramework 1.0
 import HmiGuiFramework.Controls 1.0
@@ -10,16 +10,20 @@ import AL2HMIBridge 1.0 as AL2HMIBridge
 Item {
     id: menuPage
     anchors.fill: parent
+    visible: pageActive
 
     // Configured by autoinstall.sh at install time
     readonly property bool allowWhileDriving: true
     readonly property int pulseHoldMs: 200
     readonly property bool debugLogging: false
 
-    // Bound by Loader in VehicleSettings.qml
+    // Assigned by Loader in VehicleSettings.qml
+    property Item hostView: null
     property bool pageActive: false
-    property bool drivingRestricted: false
+    property string savedTitle: ""
+    property bool _signalBackHooked: false
 
+    readonly property bool drivingRestricted: hostView ? Boolean(hostView.drivingRestrictionsActive) : false
     readonly property string _url: "file:///fs/rwdata/dass/switch.json"
 
     // Modes:
@@ -35,19 +39,94 @@ Item {
         if (debugLogging) console.log("[DASSMod-UI] " + msg);
     }
 
+    function _setMainListVisible(vis) {
+        if (!hostView || !hostView.flickable) return;
+        if (hostView.flickable.parent) {
+            hostView.flickable.parent.visible = vis;
+        } else {
+            hostView.flickable.visible = vis;
+        }
+    }
+
+    function _installSignalBackHookIfSupported() {
+        if (!hostView || _signalBackHooked) return;
+
+        // +10inchL SettingsView uses backOneStep property + back() signal
+        if ("backOneStep" in hostView && hostView.back && typeof hostView.back.connect === "function") {
+            hostView.back.connect(function() {
+                if (menuPage.pageActive) {
+                    menuPage.closeSubpage();
+                }
+            });
+            _signalBackHooked = true;
+            _dbg("Installed +10inchL signal back hook");
+        }
+    }
+
+    function openSubpage() {
+        if (!hostView || pageActive) return;
+        _installSignalBackHookIfSupported();
+        savedTitle = hostView.viewTitle || "";
+        if ("backOneStep" in hostView) {
+            hostView.backOneStep = false;
+        }
+        pageActive = true;
+        _setMainListVisible(false);
+        hostView.viewTitle = qsTr("Auto Start/Stop");
+        _read();
+    }
+
+    function closeSubpage() {
+        if (!pageActive) return;
+        pageActive = false;
+        _setMainListVisible(true);
+        if (hostView) {
+            hostView.viewTitle = savedTitle !== "" ? savedTitle : qsTr("Vehicle");
+            if ("backOneStep" in hostView) {
+                hostView.backOneStep = true;
+            }
+        }
+    }
+
+    onHostViewChanged: {
+        if (hostView) {
+            _installSignalBackHookIfSupported();
+        }
+    }
+
+    // Intercepts top-left Back button taps on base / +10inchP / +lincoln-MY20 without reassigning hostView.back
+    Item {
+        id: backBtnOverlay
+        readonly property bool activeOverlay: menuPage.pageActive && !menuPage._signalBackHooked &&
+                                              Boolean(menuPage.hostView && menuPage.hostView.backButton)
+        parent: activeOverlay ? menuPage.hostView.backButton : menuPage
+        anchors.fill: parent
+        z: 1000
+        visible: activeOverlay
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: backBtnOverlay.activeOverlay
+            onClicked: menuPage.closeSubpage()
+        }
+    }
+
+    Connections {
+        target: menuPage.hostView
+        onShownChanged: {
+            if (menuPage.hostView && !menuPage.hostView.shown && menuPage.pageActive) {
+                menuPage.closeSubpage();
+            }
+        }
+    }
+
     function _parseConfig(txt) {
         var m = /"mode"\s*:\s*([0-3])/.exec(txt || "");
-        if (m) {
-            currentMode = Number(m[1]);
-        } else if (/"enabled"\s*:\s*true/.test(txt || "")) {
-            currentMode = 2; // Migrate v1.0 enabled -> Persistently disabled
-        } else {
-            currentMode = 0; // Fresh install default -> Enabled after startup
-        }
+        currentMode = m ? Number(m[1]) : 0;
 
         if (/"lastEnabled"\s*:\s*false/.test(txt || "")) {
             rememberedEnabled = false;
-        } else if (/"lastEnabled"\s*:\s*true/.test(txt || "")) {
+        } else {
             rememberedEnabled = true;
         }
     }
@@ -69,6 +148,7 @@ Item {
 
     function _write(modeVal, lastEnVal) {
         try {
+            // 20 trailing spaces overwrite leftover tail bytes if QNX local-file PUT writes without O_TRUNC
             var payload = JSON.stringify({
                 mode: modeVal,
                 lastEnabled: lastEnVal
@@ -109,7 +189,6 @@ Item {
         var isDeselected = (assStatus === AL2HMIBridge.DriverAssistSource.AutoStartStopStatus_Deselected);
 
         if (newMode === 3 && isRun) {
-            // Capture current explicit live state immediately when Remember last state is chosen
             if (isSelected) {
                 rememberedEnabled = true;
             } else if (isDeselected) {
@@ -121,39 +200,37 @@ Item {
         radioButtonGrp.syncToSource();
         _write(currentMode, rememberedEnabled);
 
-        // Only Mode 2 (Persistently disabled) acts immediately when selected mid-drive
         if (newMode === 2 && isRun && isSelected) {
             _pulseDisableImmediate();
         }
     }
 
-    onPageActiveChanged: {
-        if (pageActive) _read();
-    }
-
     Component.onCompleted: _read()
 
-    RadioButtonGroup {
-        id: radioButtonGrp
-        objectName: "AutoStartStop_radioButtonGrp"
-        repeaterObjectName: "AutoStartStop_radioButtonGrp_repeater"
-
+    Scrollable {
+        id: subpageScrollable
         anchors.fill: parent
-        anchors.leftMargin: UiTheme.styleRoot.globalMarginWide
-        anchors.topMargin: UiTheme.styleRoot.generalMarginMedium
+        anchors.topMargin: UiTheme.styleRoot.generalMarginSmall
+        pageScrollingEnabled: true
 
-        driverRestrictedRadioButton: !menuPage.allowWhileDriving && menuPage.drivingRestricted
-        moreInfoRadioButtonVisible: false
-        model: actionModel
-        initialSourceValue: menuPage.currentMode
-        numberOfLines: 1
+        RadioButtonGroup {
+            id: radioButtonGrp
+            objectName: "AutoStartStop_radioButtonGrp"
+            repeaterObjectName: "AutoStartStop_radioButtonGrp_repeater"
 
-        onInitialSourceValueChanged: radioButtonGrp.syncToSource()
+            driverRestrictedRadioButton: !menuPage.allowWhileDriving && menuPage.drivingRestricted
+            moreInfoRadioButtonVisible: false
+            model: actionModel
+            initialSourceValue: menuPage.currentMode
+            numberOfLines: 1
+
+            onInitialSourceValueChanged: radioButtonGrp.syncToSource()
+        }
     }
 
     HmiActionModel {
         id: actionModel
-        viewActive: menuPage.pageActive
+        viewActive: menuPage.pageActive && Boolean(menuPage.hostView && menuPage.hostView.shown)
 
         HmiAction {
             name: qsTr("Enabled after startup")
